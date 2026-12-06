@@ -1,5 +1,5 @@
-name: "PQC Readiness Audit (CBOM + SARIF)"
-description: "Deterministic, offline Post-Quantum Cryptography (PQC) scanner emitting CycloneDX 1.6 CBOM, SARIF 2.1.0, and an A-F PR summary."
+﻿name: "PQC Readiness Audit (CBOM + SARIF)"
+description: "Offline Post-Quantum Cryptography (PQC) scanner emitting CycloneDX 1.6 CBOM, SARIF 2.1.0, and A-F score."
 author: "Luis Aguilar / Sentinel Fleet Technologies"
 
 branding:
