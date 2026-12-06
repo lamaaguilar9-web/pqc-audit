@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pqc-audit"
+version = "0.1.0"
+description = "Deterministic, offline Post-Quantum Cryptography (PQC) readiness scanner and CycloneDX 1.6 CBOM / SARIF 2.1.0 GitHub Action for Web3 and backend repositories."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "PyYAML==6.0.2",
+]
+
+[project.scripts]
+pqc-audit = "pqc_audit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

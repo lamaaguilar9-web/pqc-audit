@@ -1,0 +1,120 @@
+name: "PQC Readiness Audit (CBOM + SARIF)"
+description: "Deterministic, offline Post-Quantum Cryptography (PQC) scanner emitting CycloneDX 1.6 CBOM, SARIF 2.1.0, and an A-F PR summary."
+author: "Luis Aguilar / Sentinel Fleet Technologies"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Repository path to scan"
+    required: false
+    default: "."
+  cbom-file:
+    description: "Output path for CycloneDX 1.6 CBOM JSON"
+    required: false
+    default: "cbom.json"
+  sarif-file:
+    description: "Output path for SARIF 2.1.0 JSON"
+    required: false
+    default: "results.sarif"
+  comment-file:
+    description: "Output path for Markdown summary"
+    required: false
+    default: "pr-comment.md"
+  fail-on-grade:
+    description: "Fail workflow if grade is at or worse than this threshold (none, B, C, D, E, F)"
+    required: false
+    default: "none"
+  upload-sarif:
+    description: "Upload SARIF 2.1.0 to GitHub Code Scanning (requires security-events: write)"
+    required: false
+    default: "true"
+  post-comment:
+    description: "Post/update a single PR comment on pull_request events (requires pull-requests: write)"
+    required: false
+    default: "true"
+
+outputs:
+  cbom-file:
+    description: "Path to generated CycloneDX 1.6 CBOM"
+    value: ${{ inputs.cbom-file }}
+  sarif-file:
+    description: "Path to generated SARIF 2.1.0 file"
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install pqc-audit (pinned offline-safe deps)
+      shell: bash
+      run: |
+        python -m pip install --disable-pip-version-check --no-cache-dir -r "${{ github.action_path }}/requirements.txt"
+        python -m pip install --disable-pip-version-check --no-deps --no-build-isolation "${{ github.action_path }}"
+
+    - name: Run PQC Readiness Scan
+      id: scan
+      shell: bash
+      run: |
+        pqc-audit scan "${{ inputs.path }}" \
+          --cbom "${{ inputs.cbom-file }}" \
+          --sarif "${{ inputs.sarif-file }}" \
+          --comment "${{ inputs.comment-file }}" \
+          --fail-on-grade "${{ inputs.fail-on-grade }}"
+        if [ -f "${{ inputs.comment-file }}" ]; then
+          cat "${{ inputs.comment-file }}" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true'
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: pqc-audit
+
+    - name: Update Pull Request Comment
+      if: always() && github.event_name == 'pull_request' && inputs.post-comment == 'true'
+      continue-on-error: true
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const marker = '<!-- pqc-audit-report:v1 -->';
+          const commentPath = '${{ inputs.comment-file }}';
+          if (!fs.existsSync(commentPath)) return;
+          const body = fs.readFileSync(commentPath, 'utf8');
+          const { owner, repo } = context.repo;
+          const issue_number = context.issue.number;
+          try {
+            const { data: comments } = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+          } catch (err) {
+            core.warning(`Could not post PR comment (common on fork PRs with read-only token): ${err.message}`);
+          }
