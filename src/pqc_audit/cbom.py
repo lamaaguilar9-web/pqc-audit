@@ -12,6 +12,15 @@ from typing import Any, Dict, List, Tuple
 from . import __version__
 from .models import Finding, ScanReport
 
+_EXPOSURE_RANK: Dict[str, int] = {
+    "KEX-CRIT": 5,
+    "CFG-HIGH": 4,
+    "SIG-HIGH": 3,
+    "SIG-MED": 2,
+    "INFO": 1,
+    "NONE": 0,
+}
+
 
 def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9._-]+", "-", value.lower()).strip("-") or "unknown"
@@ -40,7 +49,6 @@ def build_cbom(report: ScanReport) -> Dict[str, Any]:
             f.cbom_primitive,
             f.curve or "",
             f.parameter_set or "",
-            f.test_only,
         )
         grouped[key].append(f)
 
@@ -48,9 +56,23 @@ def build_cbom(report: ScanReport) -> Dict[str, Any]:
     extra_group_components: Dict[str, Dict[str, Any]] = {}
 
     for idx, key in enumerate(sorted(grouped.keys()), start=1):
-        asset_type, prim_name, cbom_prim, curve, param_set, test_only = key
-        items = grouped[key]
-        rep = items[0]
+        asset_type, prim_name, cbom_prim, curve, param_set = key
+        all_items = grouped[key]
+        prod_items = [i for i in all_items if not i.test_only]
+        test_items = [i for i in all_items if i.test_only]
+
+        # Prefer production occurrences when an asset is present in production (avoids duplicate prod/test CBOM components)
+        if prod_items:
+            test_only = False
+            items = prod_items
+        else:
+            test_only = True
+            items = test_items
+
+        rep = max(
+            items,
+            key=lambda x: (_EXPOSURE_RANK.get(x.exposure_class, 0), float(x.confidence)),
+        )
 
         scope_tag = "test" if test_only else "prod"
         bom_ref = f"crypto/{asset_type}/{_slug(prim_name)}-{scope_tag}@{idx}"
@@ -79,6 +101,8 @@ def build_cbom(report: ScanReport) -> Dict[str, Any]:
             {"name": "pqc-audit:test_only", "value": "true" if test_only else "false"},
             {"name": "pqc-audit:hybrid_detected", "value": "true" if rep.hybrid_detected else "false"},
         ]
+        if prod_items and test_items:
+            properties.append({"name": "pqc-audit:test_occurrences", "value": str(len(test_items))})
 
         crypto_props: Dict[str, Any] = {"assetType": asset_type}
 

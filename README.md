@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: lamaaguilar9-web/pqc-audit@v0.1.0
+      - uses: lamaaguilar9-web/pqc-audit@v0.2.0
         with:
           path: "."
           fail-on-grade: "none" # optional: B, C, D, E, F
@@ -73,9 +73,9 @@ pytest -v
 
 ---
 
-## Supported Rule Matrix (v0.1.0 — 25 Rules)
+## Supported Rule Matrix (v0.2.0 — 29 Rules)
 
-- **Solidity:** `PQC-SOL-001` (`ecrecover`), `PQC-SOL-002` (OZ/Solady `ECDSA.recover`/`tryRecover`), `PQC-SOL-003` (`SignatureChecker` conditional ERC-1271).
+- **Solidity:** `PQC-SOL-001` (`ecrecover` & precompile `0x01`), `PQC-SOL-002` (OZ/Solady `ECDSA.recover`/`tryRecover`/`*Calldata`), `PQC-SOL-003` (`SignatureChecker` conditional ERC-1271/7913), `PQC-SOL-004` (`P256` / `secp256r1` / RIP-7212 `0x100`), `PQC-SOL-005` (`RSA` PKCS#1 v1.5), `PQC-SOL-006` (`WebAuthn` P-256 passkey verification), `PQC-SOL-007` (`EIP712` / `_hashTypedDataV4` typed-data signing domains).
 - **Rust / Solana / Cosmos:** `PQC-RS-001` (`k256`, `p256`, `secp256k1`, `solana_program::secp256k1_recover`, CosmWasm), `PQC-RS-002` (`ed25519_dalek`, `solana_sdk::Keypair`, `ed25519_program`), `PQC-RS-003` (`rsa` OAEP/sign), `PQC-RS-004` (`x25519_dalek`, `ecdh`, `ring::agreement` with `hybrid-detected` downgrade).
 - **TypeScript / JavaScript:** `PQC-JS-001` (`node:crypto`/WebCrypto RSA), `PQC-JS-002` (`node:crypto`/WebCrypto EC/Ed25519/ECDH/X25519), `PQC-JS-003` (`ethers`/`viem`), `PQC-JS-004` (`@noble/secp256k1`, `@noble/ed25519`, `@noble/curves`).
 - **Python (full Python `ast`):** `PQC-PY-001` (`cryptography`/PyCryptodome RSA), `PQC-PY-002` (`cryptography.hazmat` EC/Ed25519/X25519/DH), `PQC-PY-003` (`eth_account`/`eth_keys`), `PQC-PY-004` (`ecdsa`).

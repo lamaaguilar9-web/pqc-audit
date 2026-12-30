@@ -1,4 +1,4 @@
-"""Rule metadata catalog for pqc-audit v0.1.0 (25 high-confidence rules)."""
+"""Rule metadata catalog for pqc-audit v0.2.0 (29 high-confidence rules)."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ RULES: Dict[str, RuleSpec] = {
         default_exposure_class="SIG-HIGH",
         default_threat_model="FORGERY_AT_CRQC",
         nist_mapping="FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA) via ERC-4337 or ERC-1271",
-        short_description="OpenZeppelin/Solady ECDSA.recover/tryRecover relies on secp256k1.",
+        short_description="OpenZeppelin/Solady ECDSA.recover/tryRecover/recoverCalldata/tryRecoverCalldata relies on secp256k1.",
         recommendation=(
-            "Introduce an ERC-1271 / SignatureChecker abstraction to support future post-quantum "
+            "Introduce an ERC-1271 / ERC-7913 abstraction to support post-quantum "
             "contract-wallet verifiers (FIPS 204 / FIPS 205)."
         ),
     ),
@@ -52,11 +52,63 @@ RULES: Dict[str, RuleSpec] = {
         language="solidity",
         default_exposure_class="SIG-MED",
         default_threat_model="FORGERY_AT_CRQC",
-        nist_mapping="FIPS 204 (ML-DSA) via ERC-1271 contract wallet",
-        short_description="SignatureChecker supports ERC-1271 (crypto-agile) but falls back to ECDSA for EOAs.",
+        nist_mapping="FIPS 204 (ML-DSA) via ERC-1271 / ERC-7913 contract wallet",
+        short_description="SignatureChecker supports ERC-1271/ERC-7913 (crypto-agile) but falls back to ECDSA for EOAs.",
         recommendation=(
-            "Conditional exposure: keep ERC-1271 support and plan EOA migration path toward "
+            "Conditional exposure: keep ERC-1271/ERC-7913 support and plan EOA migration path toward "
             "post-quantum smart accounts as chain/wallet standards mature."
+        ),
+    ),
+    "PQC-SOL-004": RuleSpec(
+        rule_id="PQC-SOL-004",
+        name="SolidityP256",
+        language="solidity",
+        default_exposure_class="SIG-HIGH",
+        default_threat_model="FORGERY_AT_CRQC",
+        nist_mapping="FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA) via ERC-1271 or ERC-7913",
+        short_description="Solidity secp256r1 / P-256 / RIP-7212 (0x100) signature verification or recovery.",
+        recommendation=(
+            "NIST P-256 (secp256r1) is Shor-vulnerable; decouple signer verification via ERC-1271 / ERC-7913 "
+            "to allow migration to FIPS 204 (ML-DSA) or FIPS 205 (SLH-DSA) verifiers."
+        ),
+    ),
+    "PQC-SOL-005": RuleSpec(
+        rule_id="PQC-SOL-005",
+        name="SolidityRSA",
+        language="solidity",
+        default_exposure_class="SIG-HIGH",
+        default_threat_model="FORGERY_AT_CRQC",
+        nist_mapping="FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA) via ERC-1271 or ERC-7913",
+        short_description="Solidity RSA (PKCS#1 v1.5 / RFC 8017) on-chain signature verification.",
+        recommendation=(
+            "RSA signatures are Shor-vulnerable regardless of modulus size; abstract verification behind "
+            "ERC-1271 / ERC-7913 and plan migration to FIPS 204 (ML-DSA) or FIPS 205 (SLH-DSA)."
+        ),
+    ),
+    "PQC-SOL-006": RuleSpec(
+        rule_id="PQC-SOL-006",
+        name="SolidityWebAuthn",
+        language="solidity",
+        default_exposure_class="SIG-HIGH",
+        default_threat_model="FORGERY_AT_CRQC",
+        nist_mapping="FIPS 204 (ML-DSA) / PQ WebAuthn COSE verifier via ERC-1271 or ERC-7913",
+        short_description="Solidity WebAuthn assertion verification backed by classical P-256 (ES256) passkeys.",
+        recommendation=(
+            "On-chain WebAuthn currently verifies ES256 (secp256r1); retain modular ERC-1271 / ERC-7913 "
+            "account verifiers to adopt post-quantum WebAuthn (ML-DSA COSE algorithms) as authenticators mature."
+        ),
+    ),
+    "PQC-SOL-007": RuleSpec(
+        rule_id="PQC-SOL-007",
+        name="SolidityEIP712",
+        language="solidity",
+        default_exposure_class="SIG-HIGH",
+        default_threat_model="FORGERY_AT_CRQC",
+        nist_mapping="FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA) with ERC-1271 / ERC-7913 typed-data verifiers",
+        short_description="Solidity EIP-712 typed-data signing domain (_hashTypedDataV4) coupled to classical signatures.",
+        recommendation=(
+            "Ensure EIP-712 typed-data authorization endpoints accept ERC-1271 / ERC-7913 contract/key "
+            "signatures rather than hardcoding EOA secp256k1 recovery."
         ),
     ),
     # Rust / Solana / Cosmos

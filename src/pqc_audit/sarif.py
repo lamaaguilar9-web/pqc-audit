@@ -19,11 +19,15 @@ SARIF_LEVEL = {
 
 def build_sarif(report: ScanReport) -> Dict[str, Any]:
     """Build SARIF 2.1.0 document containing actionable production findings only."""
-    actionable: List[Finding] = [
-        f
-        for f in sorted(report.findings, key=lambda x: x.sort_key())
-        if not f.test_only and f.exposure_class in SARIF_LEVEL
-    ]
+    actionable: List[Finding] = []
+    seen_locs: set[tuple[str, str, int]] = set()
+    for f in sorted(report.findings, key=lambda x: x.sort_key()):
+        if f.test_only or f.exposure_class not in SARIF_LEVEL:
+            continue
+        loc_key = (f.rule_id, f.path, int(f.line))
+        if loc_key not in seen_locs:
+            seen_locs.add(loc_key)
+            actionable.append(f)
 
     used_rule_ids = sorted({f.rule_id for f in actionable})
     rules_payload: List[Dict[str, Any]] = []

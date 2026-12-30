@@ -140,6 +140,113 @@ class TestCodeDetection(unittest.TestCase):
         self.assertTrue(by_rule["PQC-GO-002"].hybrid_detected)
         self.assertEqual(by_rule["PQC-GO-002"].exposure_class, "SIG-MED")
 
+    def test_solidity_oz_cryptography_libraries_and_relative_imports(self):
+        # 1. library ECDSA itself using builtin ecrecover(...) must be SIG-HIGH (not skipped)
+        ecdsa_lib = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            library ECDSA {
+                function tryRecover(bytes32 hash, uint8 v, bytes32 r, bytes32 s) internal pure returns (address) {
+                    return ecrecover(hash, v, r, s);
+                }
+            }
+        """)
+        f_ecdsa, _ = scan_code_file("contracts/utils/cryptography/ECDSA.sol", "solidity", ecdsa_lib, test_only=False)
+        sol1 = [f for f in f_ecdsa if f.rule_id == "PQC-SOL-001"]
+        self.assertEqual(len(sol1), 1)
+        self.assertEqual(sol1[0].exposure_class, "SIG-HIGH")
+        self.assertEqual(sol1[0].threat_model, "FORGERY_AT_CRQC")
+
+        # 2. SignatureChecker.sol with relative import "./ECDSA.sol" and tryRecoverCalldata -> SIG-HIGH
+        sig_checker_lib = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            import {ECDSA} from "./ECDSA.sol";
+            library SignatureChecker {
+                function isValidSignatureNowCalldata(address signer, bytes32 hash, bytes calldata sig) internal view returns (bool) {
+                    (address recovered, ECDSA.RecoverError err, ) = ECDSA.tryRecoverCalldata(hash, sig);
+                    return err == ECDSA.RecoverError.NoError && recovered == signer;
+                }
+            }
+        """)
+        f_sc, _ = scan_code_file("contracts/utils/cryptography/SignatureChecker.sol", "solidity", sig_checker_lib, test_only=False)
+        sol2 = [f for f in f_sc if f.rule_id == "PQC-SOL-002"]
+        self.assertEqual(len(sol2), 1)
+        self.assertEqual(sol2[0].exposure_class, "SIG-HIGH")
+        self.assertEqual(sol2[0].threat_model, "FORGERY_AT_CRQC")
+
+        # 3. P256, RSA, WebAuthn, and EIP712 libraries + callers via relative imports -> SIG-HIGH
+        p256_lib = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            library P256 {
+                function verify(bytes32 h, bytes32 r, bytes32 s, bytes32 qx, bytes32 qy) internal view returns (bool ok) {
+                    assembly { ok := staticcall(gas(), 0x100, 0x00, 0xa0, 0x00, 0x20) }
+                }
+            }
+        """)
+        f_p256, _ = scan_code_file("contracts/utils/cryptography/P256.sol", "solidity", p256_lib, test_only=False)
+        self.assertTrue(any(f.rule_id == "PQC-SOL-004" and f.exposure_class == "SIG-HIGH" for f in f_p256))
+
+        rsa_lib = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            library RSA {
+                function pkcs1Sha256(bytes32 digest, bytes memory s, bytes memory e, bytes memory n) internal view returns (bool) {
+                    return s.length == n.length && digest != bytes32(0) && e.length > 0;
+                }
+            }
+        """)
+        f_rsa, _ = scan_code_file("contracts/utils/cryptography/RSA.sol", "solidity", rsa_lib, test_only=False)
+        self.assertTrue(any(f.rule_id == "PQC-SOL-005" and f.exposure_class == "SIG-HIGH" for f in f_rsa))
+
+        webauthn_caller = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            import {WebAuthn} from "../WebAuthn.sol";
+            contract SignerWebAuthn {
+                function check(bytes memory challenge, WebAuthn.WebAuthnAuth memory auth, bytes32 qx, bytes32 qy) external view returns (bool) {
+                    return WebAuthn.verify(challenge, auth, qx, qy);
+                }
+            }
+        """)
+        f_wa, _ = scan_code_file("contracts/utils/cryptography/signers/SignerWebAuthn.sol", "solidity", webauthn_caller, test_only=False)
+        self.assertTrue(any(f.rule_id == "PQC-SOL-006" and f.exposure_class == "SIG-HIGH" for f in f_wa))
+
+        eip712_caller = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            import {EIP712} from "../../utils/cryptography/EIP712.sol";
+            import {ECDSA} from "../../utils/cryptography/ECDSA.sol";
+            abstract contract ERC20Permit is EIP712 {
+                function permit(bytes32 structHash, bytes memory sig) internal view returns (address) {
+                    bytes32 hash = _hashTypedDataV4(structHash);
+                    return ECDSA.recover(hash, sig);
+                }
+            }
+        """)
+        f_712, _ = scan_code_file("contracts/token/ERC20/extensions/ERC20Permit.sol", "solidity", eip712_caller, test_only=False)
+        rules_712 = {f.rule_id for f in f_712 if f.exposure_class == "SIG-HIGH"}
+        self.assertIn("PQC-SOL-002", rules_712)
+        self.assertIn("PQC-SOL-007", rules_712)
+
+    def test_solidity_no_false_positives_on_comments_or_unused_imports(self):
+        sol_clean = textwrap.dedent("""
+            pragma solidity ^0.8.20;
+            // ECDSA.recover(h, sig) and P256.verify(h, r, s, x, y) and RSA.pkcs1Sha256(d, s, e, n)
+            /* WebAuthn.verify(c, auth, x, y) and _hashTypedDataV4(s) and EIP712 */
+            import {ECDSA} from "./ECDSA.sol";
+            import {P256} from "./P256.sol";
+            import {RSA} from "./RSA.sol";
+            import {WebAuthn} from "./WebAuthn.sol";
+            import {EIP712} from "./EIP712.sol";
+            import {SignatureChecker} from "./SignatureChecker.sol";
+
+            contract SafeMathConsumer {
+                uint256 public constant LIMIT = 0x100;
+                function add(uint256 a, uint256 b) external pure returns (uint256) {
+                    return a + b;
+                }
+            }
+        """)
+        findings, notes = scan_code_file("contracts/SafeMathConsumer.sol", "solidity", sol_clean, test_only=False)
+        self.assertEqual(notes, [])
+        self.assertEqual(findings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

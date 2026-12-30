@@ -65,56 +65,89 @@ def _mk(
 
 
 # ---------------------------------------------------------------------------
-# Solidity (PQC-SOL-001, PQC-SOL-002, PQC-SOL-003, PQC-INV-002)
+# Solidity (PQC-SOL-001 .. PQC-SOL-007, PQC-INV-002)
 # ---------------------------------------------------------------------------
+_SOL_IMPORT_TARGETS: Tuple[Tuple[str, re.Pattern[str], Tuple[str, ...]], ...] = (
+    ("ecdsa", re.compile(r"(?:^|/)ECDSA\.sol$"), ("ECDSA",)),
+    ("sigchecker", re.compile(r"(?:^|/)SignatureChecker\.sol$"), ("SignatureChecker",)),
+    ("p256", re.compile(r"(?:^|/)(?:P256|Secp256r1)\.sol$"), ("P256", "Secp256r1")),
+    ("rsa", re.compile(r"(?:^|/)(?:RSA|SolRsaVerify)\.sol$"), ("RSA", "SolRsaVerify")),
+    ("webauthn", re.compile(r"(?:^|/)WebAuthn\.sol$"), ("WebAuthn",)),
+    ("eip712", re.compile(r"(?:^|/)(?:EIP712|EIP712Upgradeable)\.sol$"), ("EIP712", "EIP712Upgradeable")),
+)
+
+
+def _resolve_solidity_imports(no_comments: str) -> Dict[str, Set[str]]:
+    """Extract imported symbol aliases for known Solidity cryptography libraries/contracts."""
+    aliases: Dict[str, Set[str]] = {key: set() for key, _, _ in _SOL_IMPORT_TARGETS}
+
+    # 1) import {Sym1, Sym2 as Alias} from "path";
+    for m in re.finditer(r'import\s*\{([^}]+)\}\s*from\s*["\']([^"\']+)["\']\s*;', no_comments):
+        symbols_part, imp_path = m.group(1), m.group(2)
+        for key, pat, expected_syms in _SOL_IMPORT_TARGETS:
+            if pat.search(imp_path):
+                for item in symbols_part.split(","):
+                    parts = item.strip().split()
+                    if parts and parts[0] in expected_syms:
+                        aliases[key].add(parts[-1])
+
+    # 2) import * as Alias from "path";
+    for m in re.finditer(r'import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*["\']([^"\']+)["\']\s*;', no_comments):
+        ns_alias, imp_path = m.group(1), m.group(2)
+        for key, pat, expected_syms in _SOL_IMPORT_TARGETS:
+            if pat.search(imp_path):
+                for sym in expected_syms:
+                    aliases[key].add(f"{ns_alias}.{sym}")
+
+    # 3) import "path" as Alias; or plain import "path";
+    for m in re.finditer(r'import\s*["\']([^"\']+)["\'](?:\s+as\s+([A-Za-z_$][\w$]*))?\s*;', no_comments):
+        imp_path, ns_alias = m.group(1), m.group(2)
+        for key, pat, expected_syms in _SOL_IMPORT_TARGETS:
+            if pat.search(imp_path):
+                if ns_alias:
+                    for sym in expected_syms:
+                        aliases[key].add(f"{ns_alias}.{sym}")
+                else:
+                    aliases[key].update(expected_syms)
+
+    return aliases
+
+
 def scan_solidity(path: str, text: str, test_only: bool) -> Tuple[List[Finding], List[CoverageNote]]:
     findings: List[Finding] = []
     notes: List[CoverageNote] = []
+    seen_rule_lines: Set[Tuple[str, int]] = set()
     raw_lines = tuple(text.splitlines())
     no_comments = strip_c_style(text, strip_strings=False)
     code_only = strip_c_style(text, strip_strings=True)
 
-    # Resolve imports for OZ / Solady ECDSA and SignatureChecker
-    oz_ecdsa_aliases: Set[str] = set()
-    oz_sigchecker_aliases: Set[str] = set()
+    def _emit(f: Finding) -> None:
+        rl = (f.rule_id, f.line)
+        if rl not in seen_rule_lines:
+            seen_rule_lines.add(rl)
+            findings.append(f)
 
-    for m in re.finditer(
-        r'import\s+(?:\{([^}]+)\}\s+from\s+)?["\']([^"\']+)["\']\s*;',
-        no_comments,
-    ):
-        symbols_part, imp_path = m.group(1), m.group(2)
-        is_oz_ecdsa = bool(
-            re.search(r"(@openzeppelin/contracts(?:-upgradeable)?/.*/ECDSA\.sol|solady/utils/ECDSA\.sol)$", imp_path)
-        )
-        is_oz_sigchecker = bool(
-            re.search(r"@openzeppelin/contracts(?:-upgradeable)?/.*/SignatureChecker\.sol$", imp_path)
-        )
-        if is_oz_ecdsa:
-            if symbols_part:
-                for item in symbols_part.split(","):
-                    parts = item.strip().split()
-                    if parts and parts[0] == "ECDSA":
-                        oz_ecdsa_aliases.add(parts[-1])
-            else:
-                oz_ecdsa_aliases.add("ECDSA")
-        if is_oz_sigchecker:
-            if symbols_part:
-                for item in symbols_part.split(","):
-                    parts = item.strip().split()
-                    if parts and parts[0] == "SignatureChecker":
-                        oz_sigchecker_aliases.add(parts[-1])
-            else:
-                oz_sigchecker_aliases.add("SignatureChecker")
+    aliases = _resolve_solidity_imports(no_comments)
+    oz_ecdsa_aliases = aliases["ecdsa"]
+    oz_sigchecker_aliases = aliases["sigchecker"]
+    p256_aliases = aliases["p256"]
+    rsa_aliases = aliases["rsa"]
+    webauthn_aliases = aliases["webauthn"]
+    eip712_aliases = aliases["eip712"]
 
-    # Skip vendored library definitions themselves
     defines_ecdsa_lib = bool(re.search(r"\blibrary\s+ECDSA\b", code_only))
+    defines_sigchecker_lib = bool(re.search(r"\blibrary\s+SignatureChecker\b", code_only))
+    defines_p256_lib = bool(re.search(r"\blibrary\s+(?:P256|Secp256r1)\b", code_only))
+    defines_rsa_lib = bool(re.search(r"\blibrary\s+(?:RSA|SolRsaVerify)\b", code_only))
+    defines_webauthn_lib = bool(re.search(r"\blibrary\s+WebAuthn\b", code_only))
+    defines_eip712_contract = bool(re.search(r"\b(?:abstract\s+)?contract\s+EIP712(?:Upgradeable)?\b", code_only))
     defines_ecrecover = bool(re.search(r"\bfunction\s+ecrecover\b", code_only))
 
-    # PQC-SOL-001: builtin ecrecover(...)
-    if not defines_ecrecover and not defines_ecdsa_lib:
+    # PQC-SOL-001: builtin ecrecover(...) (including inside ECDSA.sol) or Yul precompile 0x01 (0x80 input)
+    if not defines_ecrecover:
         for m in re.finditer(r"(?<![.\w])ecrecover\s*\(", code_only):
             ln = line_number_at(code_only, m.start())
-            findings.append(
+            _emit(
                 _mk(
                     "PQC-SOL-001",
                     path,
@@ -131,14 +164,36 @@ def scan_solidity(path: str, text: str, test_only: bool) -> Tuple[List[Finding],
                     classical_level=128,
                 )
             )
+    for m in re.finditer(r"\bstaticcall\s*\(\s*gas\s*\(\s*\)\s*,\s*(?:0x0*1|1)\s*,[^;)]*\b0x80\b", code_only):
+        ln = line_number_at(code_only, m.start())
+        _emit(
+            _mk(
+                "PQC-SOL-001",
+                path,
+                ln,
+                raw_lines,
+                test_only,
+                primitive_name="ECDSA-secp256k1",
+                cbom_primitive="signature",
+                usage="signature",
+                exposure_state="onchain-public",
+                crypto_functions=("verify",),
+                curve="secp256k1",
+                nist_q_level=0,
+                classical_level=128,
+            )
+        )
 
-    # PQC-SOL-002: OZ/Solady ECDSA.recover / tryRecover (or using ECDSA for bytes32)
+    # PQC-SOL-002: OZ/Solady ECDSA.{tryRecover,tryRecoverCalldata,recover,recoverCalldata}
     if oz_ecdsa_aliases and not defines_ecdsa_lib:
         alias_pat = "|".join(re.escape(a) for a in sorted(oz_ecdsa_aliases))
-        uses_for_bytes32 = bool(re.search(rf"\busing\s+(?:{alias_pat})\s+for\s+bytes32\b", code_only))
-        for m in re.finditer(rf"\b(?:{alias_pat})\s*\.\s*(?:tryRecover|recover)\s*\(", code_only):
+        uses_for_bytes32 = bool(re.search(rf"\busing\s+(?:{alias_pat})\s+for\s+(?:bytes32|\*)\b", code_only))
+        for m in re.finditer(
+            rf"\b(?:{alias_pat})\s*\.\s*(?:tryRecoverCalldata|tryRecover|recoverCalldata|recover)\s*\(",
+            code_only,
+        ):
             ln = line_number_at(code_only, m.start())
-            findings.append(
+            _emit(
                 _mk(
                     "PQC-SOL-002",
                     path,
@@ -156,36 +211,35 @@ def scan_solidity(path: str, text: str, test_only: bool) -> Tuple[List[Finding],
                 )
             )
         if uses_for_bytes32:
-            for m in re.finditer(r"\.\s*(?:tryRecover|recover)\s*\(", code_only):
+            for m in re.finditer(r"\.\s*(?:tryRecoverCalldata|tryRecover|recoverCalldata|recover)\s*\(", code_only):
                 ln = line_number_at(code_only, m.start())
-                if not any(f.rule_id == "PQC-SOL-002" and f.line == ln for f in findings):
-                    findings.append(
-                        _mk(
-                            "PQC-SOL-002",
-                            path,
-                            ln,
-                            raw_lines,
-                            test_only,
-                            primitive_name="ECDSA-secp256k1",
-                            cbom_primitive="signature",
-                            usage="signature",
-                            exposure_state="onchain-public",
-                            crypto_functions=("verify",),
-                            curve="secp256k1",
-                            nist_q_level=0,
-                            classical_level=128,
-                        )
+                _emit(
+                    _mk(
+                        "PQC-SOL-002",
+                        path,
+                        ln,
+                        raw_lines,
+                        test_only,
+                        primitive_name="ECDSA-secp256k1",
+                        cbom_primitive="signature",
+                        usage="signature",
+                        exposure_state="onchain-public",
+                        crypto_functions=("verify",),
+                        curve="secp256k1",
+                        nist_q_level=0,
+                        classical_level=128,
                     )
+                )
 
-    # PQC-SOL-003: SignatureChecker.isValidSignatureNow*
-    if oz_sigchecker_aliases:
+    # PQC-SOL-003: SignatureChecker.{isValidSignatureNow*, areValidSignaturesNow} callers
+    if oz_sigchecker_aliases and not defines_sigchecker_lib:
         alias_pat = "|".join(re.escape(a) for a in sorted(oz_sigchecker_aliases))
         for m in re.finditer(
-            rf"\b(?:{alias_pat})\s*\.\s*(?:isValidSignatureNow|isValidERC1271SignatureNow|isValidSignatureNowCalldata)\s*\(",
+            rf"\b(?:{alias_pat})\s*\.\s*(?:isValidSignatureNowCalldata|isValidSignatureNow|isValidERC1271SignatureNowCalldata|isValidERC1271SignatureNow|areValidSignaturesNow)\s*\(",
             code_only,
         ):
             ln = line_number_at(code_only, m.start())
-            findings.append(
+            _emit(
                 _mk(
                     "PQC-SOL-003",
                     path,
@@ -205,11 +259,235 @@ def scan_solidity(path: str, text: str, test_only: bool) -> Tuple[List[Finding],
                 )
             )
 
-    # PQC-INV-002: builtin keccak256(...)
+    # PQC-SOL-004: Solidity P256 / secp256r1 library, RIP-7212 (0x100) precompile, and P256.verify* callers
+    if defines_p256_lib:
+        for m in re.finditer(r"\bfunction\s+(?:verify|verifyNative|verifySolidity|recovery)\s*\(", code_only):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-004",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="ECDSA-P256",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("verify",),
+                    curve="P-256",
+                    nist_q_level=0,
+                    classical_level=128,
+                )
+            )
+    for m in re.finditer(r"\bstaticcall\s*\(\s*gas\s*\(\s*\)\s*,\s*0x0*100\s*,", code_only):
+        ln = line_number_at(code_only, m.start())
+        _emit(
+            _mk(
+                "PQC-SOL-004",
+                path,
+                ln,
+                raw_lines,
+                test_only,
+                primitive_name="ECDSA-P256",
+                cbom_primitive="signature",
+                usage="signature",
+                exposure_state="onchain-public",
+                crypto_functions=("verify",),
+                curve="P-256",
+                nist_q_level=0,
+                classical_level=128,
+            )
+        )
+    if p256_aliases and not defines_p256_lib:
+        p256_pat = "|".join(re.escape(a) for a in sorted(p256_aliases))
+        for m in re.finditer(
+            rf"\b(?:{p256_pat})\s*\.\s*(?:verifyNative|verifySolidity|verify|recovery)\s*\(",
+            code_only,
+        ):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-004",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="ECDSA-P256",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("verify",),
+                    curve="P-256",
+                    nist_q_level=0,
+                    classical_level=128,
+                )
+            )
+
+    # PQC-SOL-005: Solidity RSA (PKCS#1 v1.5 / RFC 8017) library and callers
+    if defines_rsa_lib:
+        for m in re.finditer(r"\bfunction\s+(?:pkcs1Sha256Raw|pkcs1Sha256|pkcs1)\s*\(", code_only):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-005",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="RSA",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("verify",),
+                    padding="PKCS1v15",
+                    nist_q_level=0,
+                    classical_level=112,
+                )
+            )
+    if rsa_aliases and not defines_rsa_lib:
+        rsa_pat = "|".join(re.escape(a) for a in sorted(rsa_aliases))
+        for m in re.finditer(
+            rf"\b(?:{rsa_pat})\s*\.\s*(?:pkcs1Sha256Raw|pkcs1Sha256|pkcs1|verify)\s*\(",
+            code_only,
+        ):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-005",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="RSA",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("verify",),
+                    padding="PKCS1v15",
+                    nist_q_level=0,
+                    classical_level=112,
+                )
+            )
+
+    # PQC-SOL-006: Solidity WebAuthn (ES256 / P-256 passkey assertion verification) library and callers
+    if defines_webauthn_lib:
+        for m in re.finditer(r"\bfunction\s+verify\s*\(", code_only):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-006",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="WebAuthn-P256",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("verify",),
+                    curve="P-256",
+                    nist_q_level=0,
+                    classical_level=128,
+                )
+            )
+    if webauthn_aliases and not defines_webauthn_lib:
+        wa_pat = "|".join(re.escape(a) for a in sorted(webauthn_aliases))
+        for m in re.finditer(rf"\b(?:{wa_pat})\s*\.\s*verify\s*\(", code_only):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-006",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="WebAuthn-P256",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("verify",),
+                    curve="P-256",
+                    nist_q_level=0,
+                    classical_level=128,
+                )
+            )
+
+    # PQC-SOL-007: Solidity EIP-712 typed-data signing domain (EIP712 / _hashTypedDataV4)
+    defines_hash_typed_v4 = bool(re.search(r"\bfunction\s+_hashTypedDataV4\s*\(", code_only))
+    if defines_eip712_contract and defines_hash_typed_v4:
+        for m in re.finditer(r"\bfunction\s+_hashTypedDataV4\s*\(", code_only):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-SOL-007",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="EIP712-ECDSA",
+                    cbom_primitive="signature",
+                    usage="signature",
+                    exposure_state="onchain-public",
+                    crypto_functions=("digest", "verify"),
+                    curve="secp256k1",
+                    nist_q_level=0,
+                    classical_level=128,
+                )
+            )
+    else:
+        matched_typed_call = False
+        if not defines_hash_typed_v4:
+            for m in re.finditer(r"(?<![.\w])_hashTypedDataV4\s*\(", code_only):
+                matched_typed_call = True
+                ln = line_number_at(code_only, m.start())
+                _emit(
+                    _mk(
+                        "PQC-SOL-007",
+                        path,
+                        ln,
+                        raw_lines,
+                        test_only,
+                        primitive_name="EIP712-ECDSA",
+                        cbom_primitive="signature",
+                        usage="signature",
+                        exposure_state="onchain-public",
+                        crypto_functions=("digest", "verify"),
+                        curve="secp256k1",
+                        nist_q_level=0,
+                        classical_level=128,
+                    )
+                )
+        if eip712_aliases and not matched_typed_call:
+            eip_pat = "|".join(re.escape(a) for a in sorted(eip712_aliases))
+            for m in re.finditer(
+                rf"\b(?:abstract\s+)?contract\s+[A-Za-z_$][\w$]*\s+is\s+[^{{;]*\b(?:{eip_pat})\b",
+                code_only,
+            ):
+                ln = line_number_at(code_only, m.start())
+                _emit(
+                    _mk(
+                        "PQC-SOL-007",
+                        path,
+                        ln,
+                        raw_lines,
+                        test_only,
+                        primitive_name="EIP712-ECDSA",
+                        cbom_primitive="signature",
+                        usage="signature",
+                        exposure_state="onchain-public",
+                        crypto_functions=("digest", "verify"),
+                        curve="secp256k1",
+                        nist_q_level=0,
+                        classical_level=128,
+                    )
+                )
+
+    # PQC-INV-002: builtin keccak256(...) and sha256(...)
     if not re.search(r"\bfunction\s+keccak256\b", code_only):
         for m in re.finditer(r"(?<![.\w])keccak256\s*\(", code_only):
             ln = line_number_at(code_only, m.start())
-            findings.append(
+            _emit(
                 _mk(
                     "PQC-INV-002",
                     path,
@@ -217,6 +495,27 @@ def scan_solidity(path: str, text: str, test_only: bool) -> Tuple[List[Finding],
                     raw_lines,
                     test_only,
                     primitive_name="Keccak-256",
+                    cbom_primitive="hash",
+                    usage="hash",
+                    exposure_class="NONE",
+                    threat_model="NONE",
+                    crypto_functions=("digest",),
+                    parameter_set="256",
+                    nist_q_level=2,
+                    classical_level=256,
+                )
+            )
+    if not re.search(r"\bfunction\s+sha256\b", code_only):
+        for m in re.finditer(r"(?<![.\w])sha256\s*\(", code_only):
+            ln = line_number_at(code_only, m.start())
+            _emit(
+                _mk(
+                    "PQC-INV-002",
+                    path,
+                    ln,
+                    raw_lines,
+                    test_only,
+                    primitive_name="SHA-256",
                     cbom_primitive="hash",
                     usage="hash",
                     exposure_class="NONE",
